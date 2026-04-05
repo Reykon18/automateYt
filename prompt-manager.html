@@ -1,0 +1,1492 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Prompt Batch Manager</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #111827;
+      --panel-2: #1f2937;
+      --text: #e5e7eb;
+      --muted: #94a3b8;
+      --border: #334155;
+      --accent: #22c55e;
+      --accent-2: #3b82f6;
+      --warn: #f59e0b;
+      --done: #10b981;
+      --danger: #ef4444;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+      --radius: 14px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: linear-gradient(180deg, #0b1220 0%, #111827 100%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 24px;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 30px;
+      line-height: 1.2;
+    }
+
+    .subtitle {
+      margin: 0 0 24px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.1fr 0.9fr;
+      gap: 20px;
+    }
+
+    .card {
+      background: rgba(17, 24, 39, 0.92);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 18px;
+    }
+
+    .card h2 {
+      margin: 0 0 14px;
+      font-size: 18px;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 8px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    textarea,
+    input[type="number"] {
+      width: 100%;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font: inherit;
+      outline: none;
+    }
+
+    textarea {
+      min-height: 260px;
+      resize: vertical;
+      line-height: 1.5;
+    }
+
+    input[type="number"] { max-width: 140px; }
+
+    .row {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .controls {
+      margin-top: 14px;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    button {
+      border: 0;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font: inherit;
+      cursor: pointer;
+      transition: 0.18s ease;
+      color: white;
+    }
+
+    button:hover {
+      transform: translateY(-1px);
+      filter: brightness(1.05);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    .btn-primary { background: var(--accent-2); }
+    .btn-success { background: var(--accent); color: #052e16; font-weight: 700; }
+    .btn-warning { background: var(--warn); color: #1f1300; font-weight: 700; }
+    .btn-danger { background: var(--danger); }
+    .btn-secondary { background: #475569; }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .stat {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+
+    .stat .value {
+      font-size: 24px;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    .stat .label {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .batch-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .prompt-item {
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      border-radius: 12px;
+      padding: 14px;
+    }
+
+    .prompt-top {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      align-items: flex-start;
+      margin-bottom: 10px;
+    }
+
+    .prompt-index {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+
+    .prompt-text {
+      white-space: pre-wrap;
+      line-height: 1.45;
+      word-break: break-word;
+    }
+
+    .prompt-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-top: 12px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      border: 1px solid transparent;
+    }
+
+    .status-waiting {
+      background: rgba(245, 158, 11, 0.16);
+      color: #fbbf24;
+      border-color: rgba(245, 158, 11, 0.3);
+    }
+
+    .status-running {
+      background: rgba(59, 130, 246, 0.16);
+      color: #93c5fd;
+      border-color: rgba(59, 130, 246, 0.3);
+    }
+
+    .status-done {
+      background: rgba(16, 185, 129, 0.16);
+      color: #6ee7b7;
+      border-color: rgba(16, 185, 129, 0.3);
+    }
+
+    .check-row {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+
+    .check-row label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0;
+      color: var(--text);
+      font-size: 13px;
+      cursor: pointer;
+    }
+
+    .history-wrap {
+      max-height: 520px;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 12px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      position: sticky;
+      top: 0;
+      background: #172033;
+      z-index: 1;
+      font-size: 12px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    tr:last-child td { border-bottom: none; }
+
+    .small-btn {
+      padding: 7px 10px;
+      font-size: 13px;
+      border-radius: 8px;
+    }
+
+    .muted { color: var(--muted); }
+
+    .empty {
+      padding: 20px;
+      color: var(--muted);
+      text-align: center;
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+      background: rgba(31, 41, 55, 0.45);
+    }
+
+    .footer-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 16px;
+    }
+
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      min-width: 280px;
+      max-width: 420px;
+      background: #0b1220;
+      color: white;
+      border: 1px solid var(--border);
+      border-left: 5px solid var(--accent);
+      border-radius: 12px;
+      padding: 14px 16px;
+      box-shadow: var(--shadow);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(10px);
+      transition: 0.22s ease;
+      z-index: 9999;
+    }
+
+    .toast.show {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+    }
+
+    .toast-title {
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    .toast-text {
+      font-size: 14px;
+      color: #cbd5e1;
+    }
+
+    .help {
+      margin-top: 10px;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    code.inline {
+      background: rgba(148, 163, 184, 0.12);
+      border: 1px solid rgba(148, 163, 184, 0.15);
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: #dbeafe;
+    }
+
+    @media (max-width: 960px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+
+      .stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 640px) {
+      .stats { grid-template-columns: 1fr; }
+      .prompt-top { flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Prompt Batch Manager</h1>
+    <p class="subtitle">
+      Локальный инструмент для работы пачками: вставь промпты, копируй по одному, отмечай статусы и сохраняй прогресс в браузере.
+    </p>
+
+    <div class="grid">
+      <section class="card">
+        <h2>Загрузка очереди</h2>
+
+        <label for="batchSize">Размер пачки</label>
+        <div class="row">
+          <input id="batchSize" type="number" min="1" max="50" value="3" />
+          <button class="btn-secondary" id="saveBatchSizeBtn">Сохранить размер пачки</button>
+        </div>
+
+        <div class="help">
+          Поддерживаются оба формата:<br>
+          <code class="inline">Промпт #1: текст...</code><br>
+          и просто <code class="inline">один промпт на строку</code>.
+        </div>
+
+        <label for="promptInput" style="margin-top: 14px;">Список промптов</label>
+        <textarea id="promptInput" placeholder="Промпт #1: Первый текст&#10;Промпт #2: Второй текст&#10;Промпт #3: Третий текст"></textarea>
+
+        <div class="controls">
+          <button class="btn-primary" id="loadPromptsBtn">Загрузить в очередь</button>
+          <button class="btn-secondary" id="appendPromptsBtn">Добавить к существующим</button>
+          <button class="btn-secondary" id="loadSampleBtn">Подставить пример</button>
+        </div>
+
+        <div class="footer-actions">
+          <button class="btn-primary" id="autoRunBtn">Auto Run</button>
+          <button class="btn-warning" id="exportBtn">Экспортировать JSON</button>
+          <button class="btn-secondary" id="importBtn">Импортировать JSON</button>
+          <input id="importFile" type="file" accept="application/json" hidden />
+          <button class="btn-danger" id="resetBtn">Сбросить всё</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Статистика</h2>
+
+        <div class="stats">
+          <div class="stat">
+            <div class="value" id="statTotal">0</div>
+            <div class="label">Всего</div>
+          </div>
+          <div class="stat">
+            <div class="value" id="statWaiting">0</div>
+            <div class="label">Ожидание</div>
+          </div>
+          <div class="stat">
+            <div class="value" id="statRunning">0</div>
+            <div class="label">Выполняется</div>
+          </div>
+          <div class="stat">
+            <div class="value" id="statDone">0</div>
+            <div class="label">Готово</div>
+          </div>
+        </div>
+
+        <div class="help">
+          Текущая пачка автоматически получает статус <b>«Выполняется»</b>. По кнопке <b>«Готово»</b> она отмечается завершенной, затем загружается следующая пачка и показывается уведомление.
+        </div>
+      </section>
+    </div>
+
+    <div class="grid" style="margin-top: 20px;">
+      <section class="card">
+        <h2>Текущая пачка</h2>
+        <div id="currentBatch"></div>
+
+        <div class="footer-actions">
+          <button class="btn-success" id="markBatchDoneBtn">Готово</button>
+          <button class="btn-secondary" id="copyBatchBtn">Копировать всю пачку</button>
+          <button class="btn-secondary" id="reloadCurrentBtn">Обновить текущую пачку</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Вся очередь</h2>
+        <div class="history-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 90px;">ID</th>
+                <th>Промпт</th>
+                <th style="width: 160px;">Статус</th>
+              </tr>
+            </thead>
+            <tbody id="queueTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div class="toast" id="toast">
+    <div class="toast-title" id="toastTitle">Уведомление</div>
+    <div class="toast-text" id="toastText"></div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "prompt-batch-manager-v2";
+    const BRIDGE_NAME = "prompt-manager";
+
+    function createSessionToken() {
+      if (window.crypto && typeof window.crypto.randomUUID === "function") {
+        return window.crypto.randomUUID();
+      }
+
+      return `bridge-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+    }
+
+    const state = {
+      prompts: [],
+      batchSize: 3,
+      currentBatchStart: 0,
+      bridgeSessionToken: createSessionToken()
+    };
+
+    const SORA_URL = "https://sora.chatgpt.com/library";
+    const SORA_ORIGIN = new URL(SORA_URL).origin;
+    const SORA_MESSAGE_TYPE = "prompt-manager.fill";
+    const SORA_EVENT_TYPE = "prompt-manager.event";
+    const SORA_STATUS_REQUEST_TYPE = "prompt-manager.status_request";
+    const AUTO_RUN_SEND_DELAY_MS = 900;
+    const AUTO_RUN_BATCH_SIZE = 3;
+    const AUTO_RUN_STATUS_POLL_MS = 2500;
+    let soraWindow = null;
+    let autoRunStatusPollTimer = 0;
+    const autoRun = {
+      active: false,
+      batchPromptIds: [],
+      batchIndex: 0,
+      submittedPromptIds: [],
+      waitingForGeneration: false,
+      currentRequestId: null,
+      sendRetryTimers: new Set()
+    };
+
+    const els = {
+      batchSize: document.getElementById("batchSize"),
+      promptInput: document.getElementById("promptInput"),
+      currentBatch: document.getElementById("currentBatch"),
+      queueTableBody: document.getElementById("queueTableBody"),
+      statTotal: document.getElementById("statTotal"),
+      statWaiting: document.getElementById("statWaiting"),
+      statRunning: document.getElementById("statRunning"),
+      statDone: document.getElementById("statDone"),
+      toast: document.getElementById("toast"),
+      toastTitle: document.getElementById("toastTitle"),
+      toastText: document.getElementById("toastText"),
+      loadPromptsBtn: document.getElementById("loadPromptsBtn"),
+      appendPromptsBtn: document.getElementById("appendPromptsBtn"),
+      loadSampleBtn: document.getElementById("loadSampleBtn"),
+      saveBatchSizeBtn: document.getElementById("saveBatchSizeBtn"),
+      autoRunBtn: document.getElementById("autoRunBtn"),
+      markBatchDoneBtn: document.getElementById("markBatchDoneBtn"),
+      copyBatchBtn: document.getElementById("copyBatchBtn"),
+      reloadCurrentBtn: document.getElementById("reloadCurrentBtn"),
+      exportBtn: document.getElementById("exportBtn"),
+      importBtn: document.getElementById("importBtn"),
+      importFile: document.getElementById("importFile"),
+      resetBtn: document.getElementById("resetBtn")
+    };
+
+    function uid() {
+      return Math.random().toString(36).slice(2, 10);
+    }
+
+    function getStatusLabel(status) {
+      if (status === "running") return "Выполняется";
+      if (status === "done") return "Готово";
+      return "Ожидание";
+    }
+
+    function getStatusClass(status) {
+      if (status === "running") return "status-running";
+      if (status === "done") return "status-done";
+      return "status-waiting";
+    }
+
+    function parsePromptsLegacy(rawText) {
+      const lines = rawText
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean);
+
+      const result = [];
+
+      for (const line of lines) {
+        const match = line.match(/^Промпт\s*#?\s*(\d+)\s*:\s*(.+)$/i);
+
+        if (match) {
+          result.push({
+            id: uid(),
+            label: `Промпт #${match[1]}`,
+            text: match[2].trim(),
+            status: "waiting"
+          });
+        } else {
+          result.push({
+            id: uid(),
+            label: `Промпт #${result.length + 1}`,
+            text: line,
+            status: "waiting"
+          });
+        }
+      }
+
+      return result;
+    }
+
+    function parsePrompts(rawText) {
+      const text = rawText.replace(/\r\n/g, "\n").trim();
+      if (!text) return [];
+
+      const blockRegex = /(?:^|\n)(Промпт\s*#?\s*(\d+)\s*:)/gi;
+      const matches = [...text.matchAll(blockRegex)];
+
+      if (!matches.length) {
+        return text
+          .split(/\n\s*\n+/)
+          .map(s => s.trim())
+          .filter(Boolean)
+          .map((block, idx) => ({
+            id: uid(),
+            label: `Промпт #${idx + 1}`,
+            text: block,
+            status: "waiting"
+          }));
+      }
+
+      const result = [];
+
+      for (let i = 0; i < matches.length; i++) {
+        const fullMatch = matches[i];
+        const start = fullMatch.index + (fullMatch[0].startsWith("\n") ? 1 : 0);
+        const labelText = fullMatch[1];
+        const number = fullMatch[2];
+        const contentStart = start + labelText.length;
+        const end = i + 1 < matches.length
+          ? matches[i + 1].index
+          : text.length;
+
+        const content = text
+          .slice(contentStart, end)
+          .trim();
+
+        result.push({
+          id: uid(),
+          label: `Промпт #${number}`,
+          text: content,
+          status: "waiting"
+        });
+      }
+
+      return result.filter(item => item.text);
+    }
+
+    function saveState() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        prompts: state.prompts,
+        batchSize: state.batchSize,
+        currentBatchStart: state.currentBatchStart
+      }));
+    }
+
+    function loadState() {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed.prompts)) state.prompts = parsed.prompts;
+        if (typeof parsed.batchSize === "number" && parsed.batchSize > 0) state.batchSize = parsed.batchSize;
+        if (typeof parsed.currentBatchStart === "number" && parsed.currentBatchStart >= 0) state.currentBatchStart = parsed.currentBatchStart;
+      } catch (err) {
+        console.error("Не удалось загрузить состояние:", err);
+      }
+    }
+
+    function getCurrentBatch() {
+      return state.prompts.slice(
+        state.currentBatchStart,
+        state.currentBatchStart + state.batchSize
+      );
+    }
+
+    function findNextOpenIndex(start = 0) {
+      for (let index = Math.max(0, start); index < state.prompts.length; index += 1) {
+        if (state.prompts[index].status !== "done") {
+          return index;
+        }
+      }
+
+      return -1;
+    }
+
+    function ensureCurrentBatchRunning() {
+      return getCurrentBatch();
+    }
+
+    function findNextWaitingIndex() {
+      return findNextOpenIndex(0);
+    }
+
+    function updateAutoRunButton() {
+      if (!els.autoRunBtn) return;
+      els.autoRunBtn.textContent = autoRun.active ? "Stop Auto" : "Auto Run";
+      els.autoRunBtn.className = autoRun.active ? "btn-warning" : "btn-primary";
+      els.autoRunBtn.disabled = !autoRun.active && !state.prompts.length;
+    }
+
+    function clearPendingSendRetries() {
+      autoRun.sendRetryTimers.forEach(timerId => clearTimeout(timerId));
+      autoRun.sendRetryTimers.clear();
+    }
+
+    function clearAutoRunStatusPoll() {
+      clearTimeout(autoRunStatusPollTimer);
+      autoRunStatusPollTimer = 0;
+    }
+
+    function requestSoraBridgeStatus(options = {}) {
+      const { stopOnFailure = true } = options;
+
+      if (!soraWindow || soraWindow.closed) {
+        if (stopOnFailure && autoRun.active) {
+          stopAutoRun("Sora window is closed or unreachable. Reopen Sora and start Auto Run again.", true);
+        }
+        return false;
+      }
+
+      try {
+        soraWindow.postMessage({
+          bridge: BRIDGE_NAME,
+          type: SORA_STATUS_REQUEST_TYPE,
+          bridgeSessionToken: state.bridgeSessionToken,
+          sentAt: Date.now()
+        }, SORA_ORIGIN);
+        return true;
+      } catch (err) {
+        console.warn("Sora bridge status request failed:", err);
+        if (stopOnFailure && autoRun.active) {
+          stopAutoRun("Sora window is closed or unreachable. Reopen Sora and start Auto Run again.", true);
+        }
+        return false;
+      }
+    }
+
+    function scheduleAutoRunStatusPoll(delay = AUTO_RUN_STATUS_POLL_MS) {
+      clearAutoRunStatusPoll();
+
+      if (!autoRun.active || !autoRun.waitingForGeneration) return;
+
+      autoRunStatusPollTimer = setTimeout(() => {
+        if (!autoRun.active || !autoRun.waitingForGeneration) return;
+
+        if (!requestSoraBridgeStatus()) return;
+        scheduleAutoRunStatusPoll(AUTO_RUN_STATUS_POLL_MS);
+      }, delay);
+    }
+
+    function resumeAutoRunAfterIdle() {
+      if (!autoRun.active || !autoRun.waitingForGeneration) return;
+
+      clearAutoRunStatusPoll();
+
+      if (autoRun.submittedPromptIds.length) {
+        const submittedInBatch = new Set(autoRun.batchPromptIds);
+        autoRun.submittedPromptIds.forEach(promptId => {
+          if (!submittedInBatch.has(promptId)) return;
+          const item = state.prompts.find(prompt => prompt.id === promptId);
+          if (item) item.status = "done";
+        });
+      }
+
+      setCurrentBatchByFirstNonDone();
+      renderAll();
+
+      const hasNextBatch = state.prompts.some(item => item.status !== "done");
+      if (hasNextBatch) {
+        beginAutoRunBatch();
+      } else {
+        stopAutoRun("All prompts finished.");
+      }
+    }
+
+    function resetAutoRunState() {
+      clearPendingSendRetries();
+      clearAutoRunStatusPoll();
+      autoRun.active = false;
+      autoRun.batchPromptIds = [];
+      autoRun.batchIndex = 0;
+      autoRun.submittedPromptIds = [];
+      autoRun.waitingForGeneration = false;
+      autoRun.currentRequestId = null;
+    }
+
+    function stopAutoRun(message, isError = false) {
+      const wasActive = autoRun.active || autoRun.waitingForGeneration || Boolean(autoRun.currentRequestId);
+      resetAutoRunState();
+      updateAutoRunButton();
+      renderAll();
+
+      if (message && wasActive) {
+        showToast(isError ? "Auto Run Error" : "Auto Run", message);
+      }
+    }
+
+    function getAutoRunBatchItems() {
+      return getCurrentBatch().filter(item => item.status !== "done");
+    }
+
+    function getNextAutoRunItem() {
+      const submitted = new Set(autoRun.submittedPromptIds);
+
+      while (autoRun.batchIndex < autoRun.batchPromptIds.length) {
+        const promptId = autoRun.batchPromptIds[autoRun.batchIndex];
+        const item = state.prompts.find(prompt => prompt.id === promptId);
+
+        if (!item || item.status === "done" || submitted.has(promptId)) {
+          autoRun.batchIndex += 1;
+          continue;
+        }
+
+        return item;
+      }
+
+      return null;
+    }
+
+    async function sendNextAutoPrompt() {
+      if (!autoRun.active || autoRun.waitingForGeneration || autoRun.currentRequestId) return;
+
+      const item = getNextAutoRunItem();
+      if (!item) {
+        autoRun.waitingForGeneration = true;
+        updateAutoRunButton();
+        renderAll();
+        showToast("Auto Run", "Wave sent. Waiting for Drafts to finish.");
+        if (!requestSoraBridgeStatus()) return false;
+        scheduleAutoRunStatusPoll(1200);
+        return false;
+      }
+
+      const requestId = uid();
+      autoRun.currentRequestId = requestId;
+      const payload = await sendPromptToSora(item, {
+        requestId,
+        silent: true,
+        copyToClipboard: false
+      });
+
+      if (!payload) {
+        stopAutoRun(`Failed to send ${item.label} to Sora.`, true);
+        return false;
+      }
+
+      item.status = "running";
+      renderAll();
+      return true;
+    }
+
+    function beginAutoRunBatch() {
+      if (!autoRun.active) return;
+
+      clearAutoRunStatusPoll();
+      resyncCurrentBatchStart();
+
+      autoRun.batchPromptIds = getCurrentBatch()
+        .filter(item => item.status !== "done")
+        .map(item => item.id);
+      autoRun.batchIndex = 0;
+      autoRun.submittedPromptIds = [];
+      autoRun.waitingForGeneration = false;
+      autoRun.currentRequestId = null;
+
+      if (!autoRun.batchPromptIds.length) {
+        stopAutoRun("All prompts finished.");
+        return;
+      }
+
+      updateAutoRunButton();
+      renderAll();
+      showToast("Auto Run", "Sending prompts until Sora reaches the generation limit.");
+      void sendNextAutoPrompt();
+    }
+
+    function startAutoRun() {
+      if (autoRun.active) {
+        stopAutoRun("Stopped.");
+        return;
+      }
+
+      if (!state.prompts.length) {
+        showToast("Auto Run", "Load prompts first.");
+        return;
+      }
+
+      if (state.batchSize !== AUTO_RUN_BATCH_SIZE) {
+        state.batchSize = AUTO_RUN_BATCH_SIZE;
+        showToast("Auto Run", `Batch size switched to ${AUTO_RUN_BATCH_SIZE}.`);
+      }
+
+      setCurrentBatchByFirstNonDone();
+
+      try {
+        ensureSoraWindow();
+      } catch (err) {
+        showToast("Auto Run", "Popup blocked. Allow popups for this file.");
+        return;
+      }
+
+      autoRun.active = true;
+      beginAutoRunBatch();
+    }
+
+    function handleSoraBridgeMessage(event) {
+      const data = event.data;
+      if (
+        !data ||
+        data.bridge !== BRIDGE_NAME ||
+        data.type !== SORA_EVENT_TYPE ||
+        data.bridgeSessionToken !== state.bridgeSessionToken ||
+        event.source !== soraWindow
+      ) {
+        return;
+      }
+
+      if (data.event === "submitted") {
+        if (!autoRun.active) return;
+        if (data.requestId !== autoRun.currentRequestId) return;
+
+        if (data.promptId && !autoRun.submittedPromptIds.includes(data.promptId)) {
+          autoRun.submittedPromptIds.push(data.promptId);
+        }
+        autoRun.currentRequestId = null;
+        autoRun.batchIndex += 1;
+        setTimeout(() => {
+          void sendNextAutoPrompt();
+        }, AUTO_RUN_SEND_DELAY_MS);
+        return;
+      }
+
+      if (data.event === "generation_limit") {
+        if (!autoRun.active) return;
+        if (data.requestId && data.requestId !== autoRun.currentRequestId) return;
+
+        autoRun.currentRequestId = null;
+        autoRun.waitingForGeneration = true;
+        updateAutoRunButton();
+        renderAll();
+        showToast("Auto Run", "Sora limit reached. Waiting for Drafts to finish.");
+        if (!requestSoraBridgeStatus()) return;
+        scheduleAutoRunStatusPoll(1200);
+        return;
+      }
+
+      if (data.event === "generation_exhausted") {
+        if (!autoRun.active) return;
+        if (data.requestId && data.requestId !== autoRun.currentRequestId) return;
+        stopAutoRun(data.reason || "Sora is out of video gens.", true);
+        return;
+      }
+
+      if (data.event === "submit_failed") {
+        if (!autoRun.active) return;
+        if (data.requestId && data.requestId !== autoRun.currentRequestId) return;
+        stopAutoRun(data.reason || "Sora failed to submit the prompt.", true);
+        return;
+      }
+
+      if (data.event === "generation_idle") {
+        if (!autoRun.active || !autoRun.waitingForGeneration) return;
+        resumeAutoRunAfterIdle();
+        return;
+      }
+
+      if (data.event === "bridge_status") {
+        if (!autoRun.active || !autoRun.waitingForGeneration) return;
+
+        if (data.generationStatus === "idle") {
+          resumeAutoRunAfterIdle();
+          return;
+        }
+
+        if (data.generationStatus === "generating" || data.generationStatus === "limit" || data.generationStatus === "submitted") {
+          scheduleAutoRunStatusPoll();
+        }
+      }
+    }
+
+    function updateStats() {
+      els.statTotal.textContent = state.prompts.length;
+      els.statWaiting.textContent = state.prompts.filter(p => p.status === "waiting").length;
+      els.statRunning.textContent = state.prompts.filter(p => p.status === "running").length;
+      els.statDone.textContent = state.prompts.filter(p => p.status === "done").length;
+    }
+
+    function renderCurrentBatch() {
+      const batch = getCurrentBatch();
+      els.currentBatch.innerHTML = "";
+
+      if (!state.prompts.length) {
+        els.currentBatch.innerHTML = `
+          <div class="empty">
+            Очередь пуста. Вставь список промптов и нажми «Загрузить в очередь».
+          </div>
+        `;
+        els.markBatchDoneBtn.disabled = true;
+        els.copyBatchBtn.disabled = true;
+        return;
+      }
+
+      if (!batch.length) {
+        els.currentBatch.innerHTML = `
+          <div class="empty">
+            Все промпты завершены.
+          </div>
+        `;
+        els.markBatchDoneBtn.disabled = true;
+        els.copyBatchBtn.disabled = true;
+        return;
+      }
+
+      els.markBatchDoneBtn.disabled = false;
+      els.copyBatchBtn.disabled = false;
+
+      const wrapper = document.createElement("div");
+      wrapper.className = "batch-list";
+
+      batch.forEach(item => {
+        const node = document.createElement("div");
+        node.className = "prompt-item";
+        node.innerHTML = `
+          <div class="prompt-top">
+            <div style="flex:1;">
+              <div class="prompt-index">${escapeHtml(item.label)}</div>
+              <div class="prompt-text">${escapeHtml(item.text)}</div>
+            </div>
+            <div class="status-pill ${getStatusClass(item.status)}">${getStatusLabel(item.status)}</div>
+          </div>
+
+          <div class="prompt-actions">
+            <button class="btn-secondary small-btn" data-action="sora" data-id="${item.id}">Send to Sora</button>
+            <button class="btn-primary small-btn" data-action="copy" data-id="${item.id}">Копировать</button>
+          </div>
+
+          <div class="check-row">
+            <label>
+              <input type="radio" name="status-${item.id}" value="waiting" ${item.status === "waiting" ? "checked" : ""}>
+              Ожидание
+            </label>
+            <label>
+              <input type="radio" name="status-${item.id}" value="running" ${item.status === "running" ? "checked" : ""}>
+              Выполняется
+            </label>
+            <label>
+              <input type="radio" name="status-${item.id}" value="done" ${item.status === "done" ? "checked" : ""}>
+              Готово
+            </label>
+          </div>
+        `;
+        wrapper.appendChild(node);
+      });
+
+      els.currentBatch.appendChild(wrapper);
+
+      wrapper.querySelectorAll('button[data-action="copy"]').forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const item = state.prompts.find(p => p.id === btn.dataset.id);
+          if (!item) return;
+          await copyText(item.text);
+          showToast("Скопировано", `${item.label} скопирован в буфер.`);
+        });
+      });
+
+      wrapper.querySelectorAll('button[data-action="sora"]').forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const item = state.prompts.find(p => p.id === btn.dataset.id);
+          if (!item) return;
+          const payload = await sendPromptToSora(item);
+          if (!payload) return;
+          item.status = "running";
+          renderAll();
+        });
+      });
+
+      wrapper.querySelectorAll('input[type="radio"]').forEach(radio => {
+        radio.addEventListener("change", () => {
+          const promptId = radio.name.replace("status-", "");
+          const item = state.prompts.find(p => p.id === promptId);
+          if (!item) return;
+          item.status = radio.value;
+          resyncCurrentBatchStart();
+          renderAll();
+        });
+      });
+    }
+
+    function renderQueueTable() {
+      els.queueTableBody.innerHTML = "";
+
+      if (!state.prompts.length) {
+        els.queueTableBody.innerHTML = `
+          <tr>
+            <td colspan="3" class="muted">Очередь пока пустая.</td>
+          </tr>
+        `;
+        return;
+      }
+
+      state.prompts.forEach(item => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${escapeHtml(item.label)}</td>
+          <td>${escapeHtml(item.text)}</td>
+          <td><span class="status-pill ${getStatusClass(item.status)}">${getStatusLabel(item.status)}</span></td>
+        `;
+        els.queueTableBody.appendChild(tr);
+      });
+    }
+
+    function renderAll() {
+      updateStats();
+      renderCurrentBatch();
+      renderQueueTable();
+      els.batchSize.value = state.batchSize;
+      updateAutoRunButton();
+      saveState();
+    }
+
+    function setCurrentBatchByFirstNonDone() {
+      const idx = findNextOpenIndex(0);
+      state.currentBatchStart = idx === -1 ? state.prompts.length : idx;
+    }
+
+    function resyncCurrentBatchStart() {
+      if (!state.prompts.length) {
+        state.currentBatchStart = 0;
+        return;
+      }
+
+      const currentStart = Math.max(0, Math.min(state.currentBatchStart, state.prompts.length));
+      const currentEnd = Math.min(state.prompts.length, currentStart + state.batchSize);
+
+      for (let index = currentStart; index < currentEnd; index += 1) {
+        if (state.prompts[index].status !== "done") {
+          state.currentBatchStart = index;
+          return;
+        }
+      }
+
+      const nextIndex = findNextOpenIndex(currentEnd);
+      state.currentBatchStart = nextIndex === -1 ? state.prompts.length : nextIndex;
+    }
+
+    function loadPrompts(replace = true) {
+      clearPendingSendRetries();
+      if (autoRun.active) {
+        stopAutoRun("Queue changed.");
+      }
+
+      const prompts = parsePrompts(els.promptInput.value);
+
+      if (!prompts.length) {
+        showToast("Нет данных", "Введи хотя бы один промпт.");
+        return;
+      }
+
+      if (replace) {
+        state.prompts = prompts;
+        state.currentBatchStart = 0;
+      } else {
+        state.prompts.push(...prompts);
+      }
+
+      setCurrentBatchByFirstNonDone();
+      renderAll();
+      showToast("Очередь обновлена", `Загружено ${prompts.length} промптов.`);
+    }
+
+    function saveBatchSize() {
+      clearPendingSendRetries();
+      if (autoRun.active) {
+        stopAutoRun("Batch size changed.");
+      }
+
+      const value = Number(els.batchSize.value);
+      if (!Number.isInteger(value) || value < 1) {
+        showToast("Ошибка", "Размер пачки должен быть целым числом от 1.");
+        return;
+      }
+
+      state.batchSize = value;
+      resyncCurrentBatchStart();
+      renderAll();
+      showToast("Сохранено", `Размер пачки: ${value}.`);
+    }
+
+    async function copyCurrentBatch() {
+      const batch = getCurrentBatch();
+      if (!batch.length) return;
+      const text = batch.map(item => item.text).join("\n\n");
+      await copyText(text);
+      showToast("Скопировано", "Вся текущая пачка скопирована.");
+    }
+
+    function ensureSoraWindow() {
+      if (!soraWindow || soraWindow.closed) {
+        soraWindow = window.open(SORA_URL, "promptManagerSora");
+      } else {
+        soraWindow.focus();
+      }
+
+      if (!soraWindow) {
+        throw new Error("Sora window could not be opened.");
+      }
+
+      return soraWindow;
+    }
+
+    function postPromptToSora(item, options = {}) {
+      const target = ensureSoraWindow();
+      const payload = {
+        bridge: BRIDGE_NAME,
+        type: SORA_MESSAGE_TYPE,
+        requestId: options.requestId || uid(),
+        promptId: item.id,
+        prompt: item.text,
+        label: item.label,
+        bridgeSessionToken: state.bridgeSessionToken,
+        sentAt: Date.now()
+      };
+
+      const send = () => {
+        try {
+          target.postMessage(payload, SORA_ORIGIN);
+        } catch (err) {
+          console.warn("Sora bridge postMessage failed:", err);
+        }
+      };
+
+      send();
+      [400, 1000, 2000, 3500].forEach(delay => {
+        const timerId = setTimeout(() => {
+          autoRun.sendRetryTimers.delete(timerId);
+          send();
+        }, delay);
+        autoRun.sendRetryTimers.add(timerId);
+      });
+      return payload;
+    }
+
+    async function sendPromptToSora(item, options = {}) {
+      if (options.copyToClipboard !== false) {
+        await copyText(item.text);
+      }
+
+      try {
+        const payload = postPromptToSora(item, options);
+        if (!options.silent) {
+          showToast("Sora", `${item.label} was sent to Sora. Clipboard fallback is ready too.`);
+        }
+        return payload;
+      } catch (err) {
+        console.warn("Sora bridge error:", err);
+        showToast("Sora", "Popup blocked. Allow popups for this file, then try again.");
+        return null;
+      }
+    }
+
+    function completeCurrentBatch(options = {}) {
+      const { notify = true } = options;
+      const batch = getCurrentBatch();
+      if (!batch.length) {
+        if (notify) {
+          showToast("Готово", "Активных промптов больше нет.");
+        }
+        return false;
+      }
+
+      batch.forEach(item => item.status = "done");
+
+      const nextIndex = findNextOpenIndex(state.currentBatchStart);
+      state.currentBatchStart = nextIndex === -1 ? state.prompts.length : nextIndex;
+      renderAll();
+
+      if (!notify) return nextIndex !== -1;
+
+      if (nextIndex === -1) {
+        notifyNext("Все промпты завершены.");
+      } else {
+        notifyNext("Пора запускать следующую пачку.");
+      }
+      return nextIndex !== -1;
+    }
+
+    function markCurrentBatchDone() {
+      completeCurrentBatch({ notify: true });
+    }
+
+    function resetAll() {
+      clearPendingSendRetries();
+      if (autoRun.active) {
+        stopAutoRun("Reset requested.");
+      }
+
+      const ok = confirm("Точно сбросить все данные? Очередь и прогресс будут удалены.");
+      if (!ok) return;
+
+      state.prompts = [];
+      state.batchSize = 3;
+      state.currentBatchStart = 0;
+      els.promptInput.value = "";
+      localStorage.removeItem(STORAGE_KEY);
+      renderAll();
+      showToast("Сброшено", "Все данные удалены.");
+    }
+
+    function exportJson() {
+      const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "prompt-batch-manager-data.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    function importJsonFile(file) {
+      clearPendingSendRetries();
+      if (autoRun.active) {
+        stopAutoRun("Import requested.");
+      }
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(reader.result);
+
+          if (!parsed || !Array.isArray(parsed.prompts)) {
+            throw new Error("Некорректный JSON");
+          }
+
+          state.prompts = parsed.prompts.map((item, idx) => ({
+            id: item.id || uid(),
+            label: item.label || `Промпт #${idx + 1}`,
+            text: String(item.text || ""),
+            status: ["waiting", "running", "done"].includes(item.status) ? item.status : "waiting"
+          }));
+
+          state.batchSize = Number(parsed.batchSize) > 0 ? Number(parsed.batchSize) : 3;
+          state.currentBatchStart = Number.isInteger(parsed.currentBatchStart) ? parsed.currentBatchStart : 0;
+
+          setCurrentBatchByFirstNonDone();
+          renderAll();
+          showToast("Импорт завершен", "Данные успешно загружены.");
+        } catch (err) {
+          showToast("Ошибка импорта", "Не удалось прочитать JSON файл.");
+          console.error(err);
+        }
+      };
+      reader.readAsText(file, "utf-8");
+    }
+
+    function loadSample() {
+      els.promptInput.value = [
+        "Промпт #1: A cinematic close-up of a silver watch on black velvet, dramatic studio lighting, luxury commercial style.",
+        "Промпт #2: A futuristic neon street in Tokyo during rain, reflective pavement, slow camera movement, ultra detailed.",
+        "Промпт #3: A cozy coffee shop interior at sunrise, warm light beams, shallow depth of field, cinematic realism.",
+        "Промпт #4: A product ad for wireless headphones floating in the air, glossy reflections, minimalist white background."
+      ].join("\\n");
+    }
+
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch (err) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+    }
+
+    function showToast(title, text) {
+      els.toastTitle.textContent = title;
+      els.toastText.textContent = text;
+      els.toast.classList.add("show");
+
+      clearTimeout(showToast._timer);
+      showToast._timer = setTimeout(() => {
+        els.toast.classList.remove("show");
+      }, 2800);
+    }
+
+    function beep() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const oscillator = ctx.createOscillator();
+        const gain = ctx.createGain();
+
+        oscillator.type = "sine";
+        oscillator.frequency.value = 880;
+        gain.gain.value = 0.06;
+
+        oscillator.connect(gain);
+        gain.connect(ctx.destination);
+
+        oscillator.start();
+        oscillator.stop(ctx.currentTime + 0.18);
+        oscillator.onended = () => ctx.close();
+      } catch (err) {
+        console.warn("Звук не воспроизведен:", err);
+      }
+    }
+
+    function notifyNext(message) {
+      beep();
+      alert(message);
+      showToast("Уведомление", message);
+    }
+
+    function escapeHtml(value) {
+      return String(value)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#039;");
+    }
+
+    function parsePrompts(rawText) {
+      const text = rawText.replace(/\r\n/g, "\n").trim();
+      if (!text) return [];
+
+      const blockRegex = /(?:^|\n)(РџСЂРѕРјРїС‚\s*#?\s*(\d+)\s*:)/gi;
+      const matches = [...text.matchAll(blockRegex)];
+
+      if (!matches.length) {
+        const parts = (/\n\s*\n/.test(text) ? text.split(/\n\s*\n+/) : text.split(/\n/))
+          .map(line => line.trim())
+          .filter(Boolean);
+
+        return parts.map((block, idx) => ({
+          id: uid(),
+          label: `РџСЂРѕРјРїС‚ #${idx + 1}`,
+          text: block,
+          status: "waiting"
+        }));
+      }
+
+      const result = [];
+
+      for (let i = 0; i < matches.length; i += 1) {
+        const fullMatch = matches[i];
+        const start = fullMatch.index + (fullMatch[0].startsWith("\n") ? 1 : 0);
+        const labelText = fullMatch[1];
+        const number = fullMatch[2];
+        const contentStart = start + labelText.length;
+        const end = i + 1 < matches.length
+          ? matches[i + 1].index
+          : text.length;
+
+        const content = text
+          .slice(contentStart, end)
+          .trim();
+
+        result.push({
+          id: uid(),
+          label: `РџСЂРѕРјРїС‚ #${number}`,
+          text: content,
+          status: "waiting"
+        });
+      }
+
+      return result.filter(item => item.text);
+    }
+
+    els.loadPromptsBtn.addEventListener("click", () => loadPrompts(true));
+    els.appendPromptsBtn.addEventListener("click", () => loadPrompts(false));
+    els.loadSampleBtn.addEventListener("click", loadSample);
+    els.saveBatchSizeBtn.addEventListener("click", saveBatchSize);
+    els.autoRunBtn.addEventListener("click", startAutoRun);
+    els.copyBatchBtn.addEventListener("click", copyCurrentBatch);
+    els.markBatchDoneBtn.addEventListener("click", markCurrentBatchDone);
+    els.reloadCurrentBtn.addEventListener("click", () => {
+      setCurrentBatchByFirstNonDone();
+      renderAll();
+      showToast("Обновлено", "Текущая пачка пересчитана.");
+    });
+    els.exportBtn.addEventListener("click", exportJson);
+    els.importBtn.addEventListener("click", () => els.importFile.click());
+    els.importFile.addEventListener("change", e => {
+      const file = e.target.files[0];
+      if (file) importJsonFile(file);
+      e.target.value = "";
+    });
+    els.resetBtn.addEventListener("click", resetAll);
+    window.addEventListener("message", handleSoraBridgeMessage);
+
+    loadState();
+    setCurrentBatchByFirstNonDone();
+    renderAll();
+  </script>
+</body>
+</html>
