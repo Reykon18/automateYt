@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sora Prompt Bridge
 // @namespace    local.prompt.manager
-// @version      1.15.14
+// @version      1.15.15
 // @description  Receives prompts from prompt-manager.html and inserts them into the Sora prompt field.
 // @match        https://sora.com/*
 // @match        https://sora.chatgpt.com/*
@@ -25,9 +25,14 @@
   const SUBMIT_ACCEPT_TIMEOUT_MS = 10000;
   const SUBMIT_POLL_INTERVAL_MS = 150;
   const SUBMIT_READY_STABLE_MS = 500;
+  const SUBMIT_HANDOFF_TIMEOUT_MS = 3000;
+  const SUBMIT_HANDOFF_POLL_INTERVAL_MS = 120;
   const SUBMIT_SUCCESS_PATTERNS = [
     "added to queue",
-    "added to queque"
+    "added to queque",
+    "queued",
+    "in queue",
+    "added to drafts"
   ];
   const DRAFT_POST_PATTERNS = [
     "post video",
@@ -66,6 +71,9 @@
   const DOWNLOAD_SUCCESS_DELAY_MS = 900;
   const DOWNLOAD_BATCH_PAUSE_EVERY = 6;
   const DOWNLOAD_RESUME_STORAGE_KEY = "sora-prompt-bridge-download-resume-v1";
+  const MANAGER_BINDING_STORAGE_KEY = "sora-prompt-bridge-manager-binding-v1";
+  const PROMPT_FLOW_STORAGE_KEY = "sora-prompt-bridge-prompt-flow-v1";
+  const PROMPT_FLOW_MAX_AGE_MS = 15 * 60 * 1000;
   const DELETE_MENU_PATTERNS = [
     "delete video",
     "delete draft",
@@ -132,6 +140,7 @@
   let managerBridgeSessionToken = "";
   let managerTargetOrigin = "*";
   let activeSubmitPayload = null;
+  let lastAcceptedSubmit = null;
   const recentRequestIds = new Set();
   const payloadQueue = [];
   const queuedRequestIds = new Set();
@@ -178,6 +187,264 @@
     }
   }
 
+  function readSessionJson(key) {
+    try {
+      const raw = sessionStorage.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch (err) {
+      console.warn("[Sora Prompt Bridge] Failed to read session state", key, err);
+      return null;
+    }
+  }
+
+  function writeSessionJson(key, value) {
+    try {
+      sessionStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (err) {
+      console.warn("[Sora Prompt Bridge] Failed to write session state", key, err);
+      return false;
+    }
+  }
+
+  function removeSessionValue(key) {
+    try {
+      sessionStorage.removeItem(key);
+      return true;
+    } catch (err) {
+      console.warn("[Sora Prompt Bridge] Failed to clear session state", key, err);
+      return false;
+    }
+  }
+
+  function clonePayloadForStorage(payload) {
+    if (!payload || typeof payload.prompt !== "string" || !payload.prompt.trim()) return null;
+
+    return {
+      bridge: BRIDGE_NAME,
+      type: MESSAGE_TYPE,
+      requestId: getPayloadRequestId(payload),
+      promptId: typeof payload.promptId === "string" ? payload.promptId : "",
+      prompt: payload.prompt,
+      label: typeof payload.label === "string" ? payload.label : "",
+      bridgeSessionToken: typeof payload.bridgeSessionToken === "string"
+        ? payload.bridgeSessionToken
+        : "",
+      sentAt: Number.isFinite(payload.sentAt) ? payload.sentAt : Date.now()
+    };
+  }
+
+  function cloneAcceptedSubmit(payload, details = "") {
+    if (!payload) return null;
+
+    const requestId = getPayloadRequestId(payload);
+    if (!requestId) return null;
+
+    return {
+      requestId,
+      promptId: typeof payload.promptId === "string" ? payload.promptId : "",
+      label: typeof payload.label === "string" ? payload.label : "",
+      details: typeof details === "string" ? details : "",
+      acceptedAt: Date.now()
+    };
+  }
+
+  function isRecentPromptFlowState(savedAt) {
+    return Number.isFinite(savedAt) && Date.now() - savedAt <= PROMPT_FLOW_MAX_AGE_MS;
+  }
+
+  function rebuildQueuedRequestIds() {
+    queuedRequestIds.clear();
+
+    [pendingPayload, activeSubmitPayload, ...payloadQueue].forEach(payload => {
+      const requestId = getPayloadRequestId(payload);
+      if (requestId) {
+        queuedRequestIds.add(requestId);
+      }
+    });
+  }
+
+  function persistManagerBindingState() {
+    if (!managerBridgeSessionToken) {
+      removeSessionValue(MANAGER_BINDING_STORAGE_KEY);
+      return;
+    }
+
+    writeSessionJson(MANAGER_BINDING_STORAGE_KEY, {
+      bridgeSessionToken: managerBridgeSessionToken,
+      targetOrigin: managerTargetOrigin,
+      savedAt: Date.now()
+    });
+  }
+
+  function restoreManagerBindingState() {
+    const saved = readSessionJson(MANAGER_BINDING_STORAGE_KEY);
+    if (!saved || !isRecentPromptFlowState(saved.savedAt)) {
+      removeSessionValue(MANAGER_BINDING_STORAGE_KEY);
+      return false;
+    }
+
+    if (typeof saved.bridgeSessionToken !== "string" || !saved.bridgeSessionToken.trim()) {
+      removeSessionValue(MANAGER_BINDING_STORAGE_KEY);
+      return false;
+    }
+
+    managerBridgeSessionToken = saved.bridgeSessionToken.trim();
+    managerTargetOrigin = typeof saved.targetOrigin === "string" && saved.targetOrigin
+      ? saved.targetOrigin
+      : "*";
+
+    if (pageWindow.opener && !pageWindow.opener.closed) {
+      managerWindowRef = pageWindow.opener;
+    }
+
+    return true;
+  }
+
+  function persistPromptFlowState() {
+    const payloads = {
+      pendingPayload: clonePayloadForStorage(pendingPayload),
+      activeSubmitPayload: clonePayloadForStorage(activeSubmitPayload),
+      payloadQueue: payloadQueue.map(clonePayloadForStorage).filter(Boolean),
+      recentRequestIds: [...recentRequestIds].slice(-100),
+      lastAcceptedSubmit,
+      savedAt: Date.now()
+    };
+
+    if (
+      !payloads.pendingPayload &&
+      !payloads.activeSubmitPayload &&
+      !payloads.payloadQueue.length &&
+      !payloads.lastAcceptedSubmit &&
+      !payloads.recentRequestIds.length
+    ) {
+      removeSessionValue(PROMPT_FLOW_STORAGE_KEY);
+      return;
+    }
+
+    writeSessionJson(PROMPT_FLOW_STORAGE_KEY, payloads);
+  }
+
+  function restorePromptFlowState() {
+    const saved = readSessionJson(PROMPT_FLOW_STORAGE_KEY);
+    if (!saved || !isRecentPromptFlowState(saved.savedAt)) {
+      removeSessionValue(PROMPT_FLOW_STORAGE_KEY);
+      return false;
+    }
+
+    pendingPayload = clonePayloadForStorage(saved.pendingPayload);
+    activeSubmitPayload = clonePayloadForStorage(saved.activeSubmitPayload);
+
+    payloadQueue.length = 0;
+    if (Array.isArray(saved.payloadQueue)) {
+      saved.payloadQueue
+        .map(clonePayloadForStorage)
+        .filter(Boolean)
+        .forEach(payload => payloadQueue.push(payload));
+    }
+
+    recentRequestIds.clear();
+    if (Array.isArray(saved.recentRequestIds)) {
+      saved.recentRequestIds
+        .filter(requestId => typeof requestId === "string" && requestId)
+        .slice(-100)
+        .forEach(requestId => recentRequestIds.add(requestId));
+    }
+
+    lastAcceptedSubmit = saved.lastAcceptedSubmit && typeof saved.lastAcceptedSubmit.requestId === "string"
+      ? saved.lastAcceptedSubmit
+      : null;
+
+    rebuildQueuedRequestIds();
+
+    const restoredPayload = activeSubmitPayload || pendingPayload || payloadQueue[0] || null;
+    if (restoredPayload) {
+      state.lastPromptLabel = restoredPayload.label || "";
+      state.lastPromptLength = restoredPayload.prompt ? restoredPayload.prompt.length : 0;
+      state.lastMessageAt = Date.now();
+    }
+
+    if (lastAcceptedSubmit) {
+      state.lastStatus = "Recovered accepted prompt after page reload. Resyncing manager...";
+    } else if (activeSubmitPayload) {
+      state.lastStatus = "Recovered active submit after page reload. Rechecking Sora response...";
+    } else if (pendingPayload) {
+      state.lastStatus = "Recovered pending prompt after page reload. Retrying insert...";
+    } else if (payloadQueue.length) {
+      state.lastStatus = "Recovered queued prompts after page reload.";
+    }
+
+    return Boolean(lastAcceptedSubmit || activeSubmitPayload || pendingPayload || payloadQueue.length);
+  }
+
+  function replayAcceptedSubmitToManager() {
+    if (!lastAcceptedSubmit || !isRecentPromptFlowState(lastAcceptedSubmit.acceptedAt)) {
+      if (lastAcceptedSubmit) {
+        lastAcceptedSubmit = null;
+        persistPromptFlowState();
+      }
+      return false;
+    }
+
+    const synced = notifyManager("submitted", {
+      requestId: lastAcceptedSubmit.requestId,
+      promptId: lastAcceptedSubmit.promptId,
+      label: lastAcceptedSubmit.label
+    });
+
+    if (synced) {
+      state.lastStatus = "Recovered submit synced with manager after page reload.";
+      renderDebug();
+    }
+
+    return synced;
+  }
+
+  function resumePromptFlowAfterReload() {
+    if (
+      activeSubmitPayload &&
+      lastAcceptedSubmit &&
+      getPayloadRequestId(activeSubmitPayload) === lastAcceptedSubmit.requestId
+    ) {
+      state.lastStatus = "Recovered accepted submit after page reload. Waiting for composer handoff...";
+      renderDebug();
+      setTimeout(() => {
+        void finalizeAcceptedSubmit(activeSubmitPayload);
+      }, SUBMIT_BUTTON_DELAY_MS);
+      return true;
+    }
+
+    if (activeSubmitPayload) {
+      state.lastStatus = "Recovered active submit after page reload. Rechecking Sora response...";
+      renderDebug();
+      clearTimeout(submitConfirmTimer);
+      submitConfirmTimer = setTimeout(() => {
+        void confirmSubmitOutcome(activeSubmitPayload);
+      }, SUBMIT_CONFIRM_DELAY_MS);
+      return true;
+    }
+
+    if (pendingPayload) {
+      state.lastStatus = "Recovered pending prompt after page reload. Retrying insert...";
+      renderDebug();
+      setTimeout(() => {
+        tryInsertPayload(pendingPayload, 0);
+      }, SUBMIT_BUTTON_DELAY_MS);
+      return true;
+    }
+
+    if (payloadQueue.length) {
+      state.lastStatus = "Recovered queued prompts after page reload.";
+      renderDebug();
+      setTimeout(() => {
+        processNextPayload();
+      }, SUBMIT_BUTTON_DELAY_MS);
+      return true;
+    }
+
+    return replayAcceptedSubmitToManager();
+  }
+
   function logDebug(message, extra) {
     state.lastLog = extra ? `${message} ${extra}` : message;
     console.log("[Sora Prompt Bridge]", message, extra || "");
@@ -186,11 +453,25 @@
 
   function rememberRequestId(requestId) {
     if (!requestId) return;
+
+    if (
+      lastAcceptedSubmit &&
+      requestId !== lastAcceptedSubmit.requestId &&
+      (
+        !activeSubmitPayload ||
+        getPayloadRequestId(activeSubmitPayload) !== lastAcceptedSubmit.requestId
+      )
+    ) {
+      lastAcceptedSubmit = null;
+    }
+
     recentRequestIds.add(requestId);
     if (recentRequestIds.size > 100) {
       const oldest = recentRequestIds.values().next().value;
       recentRequestIds.delete(oldest);
     }
+
+    persistPromptFlowState();
   }
 
   function isSameRequestPayload(left, right) {
@@ -221,6 +502,7 @@
   function clearActiveSubmitForPayload(payload) {
     if (isActiveSubmitForPayload(payload)) {
       activeSubmitPayload = null;
+      persistPromptFlowState();
     }
   }
 
@@ -234,13 +516,30 @@
       managerWindowRef = event.source;
       managerBridgeSessionToken = bridgeSessionToken;
       managerTargetOrigin = event.origin && event.origin !== "null" ? event.origin : "*";
+      persistManagerBindingState();
+      if (lastAcceptedSubmit) {
+        setTimeout(() => {
+          replayAcceptedSubmitToManager();
+        }, 0);
+      }
       return true;
     }
 
-    return (
+    const accepted = (
       event.source === managerWindowRef &&
       bridgeSessionToken === managerBridgeSessionToken
     );
+
+    if (accepted) {
+      persistManagerBindingState();
+      if (lastAcceptedSubmit) {
+        setTimeout(() => {
+          replayAcceptedSubmitToManager();
+        }, 0);
+      }
+    }
+
+    return accepted;
   }
 
   function setCurrentPayload(payload, statusMessage = "Prompt received. Trying to insert...") {
@@ -251,6 +550,7 @@
     state.lastStatus = statusMessage;
     togglePanel(true);
     renderDebug();
+    persistPromptFlowState();
   }
 
   function processNextPayload() {
@@ -277,6 +577,8 @@
     }
 
     removeQueuedRequestId(payload);
+    rebuildQueuedRequestIds();
+    persistPromptFlowState();
 
     if (processNext) {
       setTimeout(() => {
@@ -330,7 +632,13 @@
         generationDetails: state.generationDetails,
         lastStatus: state.lastStatus,
         fieldFound: state.fieldFound,
-        fieldDetails: state.fieldDetails
+        fieldDetails: state.fieldDetails,
+        pendingRequestId: getPayloadRequestId(pendingPayload),
+        activeSubmitRequestId: getPayloadRequestId(activeSubmitPayload),
+        queuedRequestCount: payloadQueue.length,
+        lastAcceptedRequestId: lastAcceptedSubmit ? lastAcceptedSubmit.requestId : "",
+        lastAcceptedPromptId: lastAcceptedSubmit ? lastAcceptedSubmit.promptId : "",
+        lastAcceptedAt: lastAcceptedSubmit ? lastAcceptedSubmit.acceptedAt : 0
       }, resolvedOrigin || "*");
       return true;
     } catch (err) {
@@ -2850,6 +3158,32 @@
     return isEditable(fallback) && isVisible(fallback) ? fallback : null;
   }
 
+  function getEditableValue(element) {
+    if (!element) return "";
+
+    if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
+      return element.value || "";
+    }
+
+    return element.textContent || "";
+  }
+
+  function normalizePromptText(value) {
+    return String(value || "").replace(/\s+/g, " ").trim();
+  }
+
+  function isComposerStillShowingPrompt(prompt) {
+    if (typeof prompt !== "string" || !prompt.trim()) return false;
+
+    const field = findPromptField();
+    if (!field) return false;
+
+    const currentValue = normalizePromptText(getEditableValue(field));
+    if (!currentValue) return false;
+
+    return currentValue === normalizePromptText(prompt);
+  }
+
   function getButtonText(button) {
     if (!(button instanceof HTMLElement)) return "";
     return (button.innerText || button.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -2935,6 +3269,8 @@
     state.lastStatus = "Prompt inserted and Create video accepted.";
     state.generationStatus = "submitted";
     state.generationDetails = details;
+    lastAcceptedSubmit = cloneAcceptedSubmit(payload, details);
+    persistPromptFlowState();
     renderDebug();
     showToast("Create video accepted.");
     notifyManager("submitted", {
@@ -2943,6 +3279,28 @@
       label: payload.label
     });
     scheduleGenerationStatusPoll(600);
+    void finalizeAcceptedSubmit(payload);
+  }
+
+  async function finalizeAcceptedSubmit(payload) {
+    if (!payload || !isActiveSubmitForPayload(payload)) return;
+
+    const startedAt = Date.now();
+
+    while (Date.now() - startedAt < SUBMIT_HANDOFF_TIMEOUT_MS) {
+      if (!payload || !isActiveSubmitForPayload(payload)) return;
+
+      if (!isComposerStillShowingPrompt(payload.prompt)) {
+        break;
+      }
+
+      state.lastStatus = "Create video accepted. Waiting for Sora to release the composer before the next prompt...";
+      renderDebug();
+      await wait(SUBMIT_HANDOFF_POLL_INTERVAL_MS);
+    }
+
+    if (!payload || !isActiveSubmitForPayload(payload)) return;
+
     finalizePayload(payload);
   }
 
@@ -2983,7 +3341,9 @@
     const startedAt = Date.now();
     const initialGenerationStatus = getGenerationStatusSnapshot().status;
     let sawBusy = false;
+    let sawBusyAt = 0;
     let readySince = 0;
+    let composerReleasedSince = 0;
 
     while (Date.now() - startedAt < SUBMIT_ACCEPT_TIMEOUT_MS) {
       if (!payload || !isActiveSubmitForPayload(payload)) return;
@@ -3030,6 +3390,28 @@
       }
 
       const generationSnapshot = getGenerationStatusSnapshot();
+      const composerStillShowsPrompt = isComposerStillShowingPrompt(payload.prompt);
+
+      if (initialGenerationStatus === "generating") {
+        if (!composerStillShowsPrompt) {
+          if (!composerReleasedSince) {
+            composerReleasedSince = Date.now();
+          }
+
+          if (Date.now() - composerReleasedSince >= SUBMIT_READY_STABLE_MS) {
+            markSubmitAccepted(
+              payload,
+              "Create video accepted while Drafts was already generating and the composer released the prompt."
+            );
+            return;
+          }
+        } else {
+          composerReleasedSince = 0;
+        }
+      } else {
+        composerReleasedSince = 0;
+      }
+
       if (
         generationSnapshot.status === "generating" &&
         initialGenerationStatus !== "generating"
@@ -3041,20 +3423,48 @@
       const button = findSubmitButtonCandidate();
       if (button && isVisible(button)) {
         if (isSubmitButtonBusy(button)) {
-          sawBusy = true;
+          if (!sawBusy) {
+            sawBusy = true;
+            sawBusyAt = Date.now();
+          }
           readySince = 0;
-          state.lastStatus = "Create video is processing the prompt...";
+          state.lastStatus = initialGenerationStatus === "generating"
+            ? "Create video click detected. Waiting for a stable unlock before the next prompt..."
+            : "Create video is processing the prompt...";
           state.generationDetails = "Waiting for Create video to unlock.";
           renderDebug();
-        } else {
-          if (sawBusy && !readySince) {
+        } else if (sawBusy) {
+          if (!readySince) {
             readySince = Date.now();
           }
 
-          if (sawBusy && Date.now() - readySince >= SUBMIT_READY_STABLE_MS) {
-            markSubmitAccepted(payload, "Create video accepted the prompt.");
+          if (Date.now() - readySince >= SUBMIT_READY_STABLE_MS) {
+            markSubmitAccepted(
+              payload,
+              initialGenerationStatus === "generating"
+                ? "Create video accepted while Drafts was already generating."
+                : "Create video accepted the prompt."
+            );
             return;
           }
+        } else {
+          readySince = 0;
+        }
+      } else {
+        readySince = 0;
+
+        if (
+          sawBusy &&
+          sawBusyAt &&
+          initialGenerationStatus === "generating" &&
+          generationSnapshot.status === "generating" &&
+          Date.now() - sawBusyAt >= SUBMIT_READY_STABLE_MS * 2
+        ) {
+          markSubmitAccepted(
+            payload,
+            "Create video accepted while Drafts was already generating."
+          );
+          return;
         }
       }
 
@@ -3084,6 +3494,7 @@
     if (button && isSubmitButtonReady(button)) {
       clearTimeout(submitRetryTimer);
       activeSubmitPayload = payload;
+      persistPromptFlowState();
       button.click();
       state.lastStatus = "Create video clicked. Waiting for Sora to accept the prompt...";
       state.generationDetails = "Waiting for Create video state change.";
@@ -3459,16 +3870,19 @@
 
     if (!pendingPayload && !activeSubmitPayload && !payloadQueue.length) {
       removeQueuedRequestId(payload);
+      rebuildQueuedRequestIds();
       setCurrentPayload(payload);
       tryInsertPayload(payload, 0);
       return;
     }
 
     payloadQueue.push(payload);
+    rebuildQueuedRequestIds();
     state.lastMessageAt = Date.now();
     state.lastStatus = "Prompt queued. Waiting for the current prompt flow to finish.";
     togglePanel(true);
     renderDebug();
+    persistPromptFlowState();
   }
 
   function onRouteChange() {
@@ -3507,10 +3921,12 @@
       }
 
       document.documentElement.setAttribute("data-sora-prompt-bridge", "active");
-      document.documentElement.setAttribute("data-sora-prompt-bridge-version", "1.15.14");
+      document.documentElement.setAttribute("data-sora-prompt-bridge-version", "1.15.15");
       pageWindow.name = MANAGER_WINDOW_NAME;
       ensureBadge();
       ensurePanel();
+      restoreManagerBindingState();
+      restorePromptFlowState();
       renderDebug();
       showToast("Sora Prompt Bridge active.");
       logDebug("BOOT OK", location.href);
@@ -3539,6 +3955,10 @@
       checkGenerationStatus();
       scheduleGenerationStatusPoll();
       installRouteHooks();
+
+      setTimeout(() => {
+        resumePromptFlowAfterReload();
+      }, SUBMIT_BUTTON_DELAY_MS);
     } catch (err) {
       console.error("[Sora Prompt Bridge] BOOT FAILED", err);
     }

@@ -502,8 +502,11 @@
     const AUTO_RUN_SEND_DELAY_MS = 900;
     const AUTO_RUN_BATCH_SIZE = 3;
     const AUTO_RUN_STATUS_POLL_MS = 2500;
+    const AUTO_RUN_PENDING_REQUEST_WATCHDOG_MS = 5000;
+    const AUTO_RUN_PENDING_REQUEST_RETRY_MS = 2500;
     let soraWindow = null;
     let autoRunStatusPollTimer = 0;
+    let autoRunPendingRequestWatchdogTimer = 0;
     const autoRun = {
       active: false,
       batchPromptIds: [],
@@ -511,6 +514,8 @@
       submittedPromptIds: [],
       waitingForGeneration: false,
       currentRequestId: null,
+      currentPromptId: null,
+      currentRequestStartedAt: 0,
       sendRetryTimers: new Set()
     };
 
@@ -544,6 +549,10 @@
       return Math.random().toString(36).slice(2, 10);
     }
 
+    function formatPromptLabel(index) {
+      return `Промпт #${index}`;
+    }
+
     function getStatusLabel(status) {
       if (status === "running") return "Выполняется";
       if (status === "done") return "Готово";
@@ -565,19 +574,19 @@
       const result = [];
 
       for (const line of lines) {
-        const match = line.match(/^Промпт\s*#?\s*(\d+)\s*:\s*(.+)$/i);
+        const match = line.match(/^(?:prompt|промпт)\s*#?\s*(\d+)\s*:\s*(.+)$/iu);
 
         if (match) {
           result.push({
             id: uid(),
-            label: `Промпт #${match[1]}`,
+            label: formatPromptLabel(match[1]),
             text: match[2].trim(),
             status: "waiting"
           });
         } else {
           result.push({
             id: uid(),
-            label: `Промпт #${result.length + 1}`,
+            label: formatPromptLabel(result.length + 1),
             text: line,
             status: "waiting"
           });
@@ -591,7 +600,7 @@
       const text = rawText.replace(/\r\n/g, "\n").trim();
       if (!text) return [];
 
-      const blockRegex = /(?:^|\n)(Промпт\s*#?\s*(\d+)\s*:)/gi;
+      const blockRegex = /(?:^|\n)((?:prompt|промпт)\s*#?\s*(\d+)\s*:)/giu;
       const matches = [...text.matchAll(blockRegex)];
 
       if (!matches.length) {
@@ -601,7 +610,7 @@
           .filter(Boolean)
           .map((block, idx) => ({
             id: uid(),
-            label: `Промпт #${idx + 1}`,
+            label: formatPromptLabel(idx + 1),
             text: block,
             status: "waiting"
           }));
@@ -625,7 +634,7 @@
 
         result.push({
           id: uid(),
-          label: `Промпт #${number}`,
+          label: formatPromptLabel(number),
           text: content,
           status: "waiting"
         });
@@ -698,6 +707,101 @@
       autoRunStatusPollTimer = 0;
     }
 
+    function clearAutoRunPendingRequestWatchdog() {
+      clearTimeout(autoRunPendingRequestWatchdogTimer);
+      autoRunPendingRequestWatchdogTimer = 0;
+    }
+
+    function scheduleAutoRunPendingRequestWatchdog(delay = AUTO_RUN_PENDING_REQUEST_WATCHDOG_MS) {
+      clearAutoRunPendingRequestWatchdog();
+
+      if (!autoRun.active || autoRun.waitingForGeneration || !autoRun.currentRequestId) return;
+
+      autoRunPendingRequestWatchdogTimer = setTimeout(() => {
+        if (!autoRun.active || autoRun.waitingForGeneration || !autoRun.currentRequestId) return;
+
+        requestSoraBridgeStatus({ stopOnFailure: false });
+        scheduleAutoRunPendingRequestWatchdog(AUTO_RUN_PENDING_REQUEST_RETRY_MS);
+      }, delay);
+    }
+
+    function getCurrentAutoRunItem() {
+      const promptId = autoRun.currentPromptId || autoRun.batchPromptIds[autoRun.batchIndex];
+      if (!promptId) return null;
+      return state.prompts.find(prompt => prompt.id === promptId) || null;
+    }
+
+    function recoverAutoRunAfterIdle() {
+      if (
+        !autoRun.active ||
+        autoRun.waitingForGeneration ||
+        autoRun.currentRequestId ||
+        !autoRun.batchPromptIds.length
+      ) {
+        return false;
+      }
+
+      if (autoRun.batchIndex < autoRun.batchPromptIds.length) return false;
+
+      clearAutoRunPendingRequestWatchdog();
+      autoRun.currentRequestId = null;
+      autoRun.currentPromptId = null;
+      autoRun.currentRequestStartedAt = 0;
+      autoRun.waitingForGeneration = true;
+      updateAutoRunButton();
+      renderAll();
+      return true;
+    }
+
+    function clearCurrentAutoRunRequest() {
+      clearAutoRunPendingRequestWatchdog();
+      autoRun.currentRequestId = null;
+      autoRun.currentPromptId = null;
+      autoRun.currentRequestStartedAt = 0;
+    }
+
+    function acceptRecoveredAutoRunRequest(promptId = "") {
+      const resolvedPromptId = promptId || autoRun.currentPromptId || autoRun.batchPromptIds[autoRun.batchIndex];
+      if (resolvedPromptId && !autoRun.submittedPromptIds.includes(resolvedPromptId)) {
+        autoRun.submittedPromptIds.push(resolvedPromptId);
+      }
+
+      clearCurrentAutoRunRequest();
+      autoRun.batchIndex += 1;
+
+      const waveFullySent = autoRun.batchIndex >= autoRun.batchPromptIds.length;
+      if (waveFullySent) {
+        autoRun.waitingForGeneration = true;
+        updateAutoRunButton();
+        renderAll();
+
+        if (requestSoraBridgeStatus({ stopOnFailure: false })) {
+          scheduleAutoRunStatusPoll(1200);
+        }
+        return;
+      }
+
+      setTimeout(() => {
+        void sendNextAutoPrompt();
+      }, AUTO_RUN_SEND_DELAY_MS);
+    }
+
+    function retryCurrentAutoRunRequest(reason = "Retrying prompt after Sora page refresh.") {
+      const item = getCurrentAutoRunItem();
+      if (item && !autoRun.submittedPromptIds.includes(item.id)) {
+        item.status = "waiting";
+      }
+
+      clearCurrentAutoRunRequest();
+      autoRun.waitingForGeneration = false;
+      renderAll();
+      showToast("Auto Run", reason);
+
+      setTimeout(() => {
+        void sendNextAutoPrompt();
+      }, AUTO_RUN_SEND_DELAY_MS);
+    }
+
     function requestSoraBridgeStatus(options = {}) {
       const { stopOnFailure = true } = options;
 
@@ -766,12 +870,15 @@
     function resetAutoRunState() {
       clearPendingSendRetries();
       clearAutoRunStatusPoll();
+      clearAutoRunPendingRequestWatchdog();
       autoRun.active = false;
       autoRun.batchPromptIds = [];
       autoRun.batchIndex = 0;
       autoRun.submittedPromptIds = [];
       autoRun.waitingForGeneration = false;
       autoRun.currentRequestId = null;
+      autoRun.currentPromptId = null;
+      autoRun.currentRequestStartedAt = 0;
     }
 
     function stopAutoRun(message, isError = false) {
@@ -822,7 +929,9 @@
       }
 
       const requestId = uid();
+      autoRun.currentPromptId = item.id;
       autoRun.currentRequestId = requestId;
+      autoRun.currentRequestStartedAt = Date.now();
       const payload = await sendPromptToSora(item, {
         requestId,
         silent: true,
@@ -836,6 +945,7 @@
 
       item.status = "running";
       renderAll();
+      scheduleAutoRunPendingRequestWatchdog();
       return true;
     }
 
@@ -852,6 +962,8 @@
       autoRun.submittedPromptIds = [];
       autoRun.waitingForGeneration = false;
       autoRun.currentRequestId = null;
+      autoRun.currentPromptId = null;
+      autoRun.currentRequestStartedAt = 0;
 
       if (!autoRun.batchPromptIds.length) {
         stopAutoRun("All prompts finished.");
@@ -893,17 +1005,25 @@
       beginAutoRunBatch();
     }
 
+    function bindSoraWindowFromEvent(event) {
+      if (!event || !event.source || event.source === window) return;
+      if (!soraWindow || soraWindow.closed || soraWindow !== event.source) {
+        soraWindow = event.source;
+      }
+    }
+
     function handleSoraBridgeMessage(event) {
       const data = event.data;
       if (
         !data ||
         data.bridge !== BRIDGE_NAME ||
         data.type !== SORA_EVENT_TYPE ||
-        data.bridgeSessionToken !== state.bridgeSessionToken ||
-        event.source !== soraWindow
+        data.bridgeSessionToken !== state.bridgeSessionToken
       ) {
         return;
       }
+
+      bindSoraWindowFromEvent(event);
 
       if (data.event === "submitted") {
         if (!autoRun.active) return;
@@ -912,11 +1032,8 @@
         if (data.promptId && !autoRun.submittedPromptIds.includes(data.promptId)) {
           autoRun.submittedPromptIds.push(data.promptId);
         }
-        autoRun.currentRequestId = null;
-        autoRun.batchIndex += 1;
-        setTimeout(() => {
-          void sendNextAutoPrompt();
-        }, AUTO_RUN_SEND_DELAY_MS);
+
+        acceptRecoveredAutoRunRequest(data.promptId);
         return;
       }
 
@@ -924,7 +1041,7 @@
         if (!autoRun.active) return;
         if (data.requestId && data.requestId !== autoRun.currentRequestId) return;
 
-        autoRun.currentRequestId = null;
+        clearCurrentAutoRunRequest();
         autoRun.waitingForGeneration = true;
         updateAutoRunButton();
         renderAll();
@@ -937,6 +1054,7 @@
       if (data.event === "generation_exhausted") {
         if (!autoRun.active) return;
         if (data.requestId && data.requestId !== autoRun.currentRequestId) return;
+        clearCurrentAutoRunRequest();
         stopAutoRun(data.reason || "Sora is out of video gens.", true);
         return;
       }
@@ -944,26 +1062,75 @@
       if (data.event === "submit_failed") {
         if (!autoRun.active) return;
         if (data.requestId && data.requestId !== autoRun.currentRequestId) return;
+        clearCurrentAutoRunRequest();
         stopAutoRun(data.reason || "Sora failed to submit the prompt.", true);
         return;
       }
 
       if (data.event === "generation_idle") {
-        if (!autoRun.active || !autoRun.waitingForGeneration) return;
+        if (!autoRun.active) return;
+        if (!autoRun.waitingForGeneration && autoRun.currentRequestId) {
+          requestSoraBridgeStatus({ stopOnFailure: false });
+          return;
+        }
+        if (!autoRun.waitingForGeneration && autoRun.batchIndex < autoRun.batchPromptIds.length) {
+          if (!recoverAutoRunAfterIdle()) return;
+        }
+
+        autoRun.waitingForGeneration = true;
         resumeAutoRunAfterIdle();
         return;
       }
 
       if (data.event === "bridge_status") {
-        if (!autoRun.active || !autoRun.waitingForGeneration) return;
+        if (!autoRun.active) return;
+
+        if (
+          autoRun.currentRequestId &&
+          data.lastAcceptedRequestId &&
+          data.lastAcceptedRequestId === autoRun.currentRequestId
+        ) {
+          acceptRecoveredAutoRunRequest(data.lastAcceptedPromptId);
+          return;
+        }
 
         if (data.generationStatus === "idle") {
+          if (autoRun.currentRequestId) {
+            const bridgeStillWorking = Boolean(
+              data.pendingRequestId ||
+              data.activeSubmitRequestId ||
+              Number(data.queuedRequestCount) > 0
+            );
+
+            if (bridgeStillWorking) {
+              scheduleAutoRunPendingRequestWatchdog(AUTO_RUN_PENDING_REQUEST_RETRY_MS);
+              return;
+            }
+
+            retryCurrentAutoRunRequest();
+            return;
+          }
+
+          if (!autoRun.waitingForGeneration && autoRun.batchIndex < autoRun.batchPromptIds.length) {
+            if (!recoverAutoRunAfterIdle()) return;
+          }
+
+          autoRun.waitingForGeneration = true;
           resumeAutoRunAfterIdle();
           return;
         }
 
-        if (data.generationStatus === "generating" || data.generationStatus === "limit" || data.generationStatus === "submitted") {
-          scheduleAutoRunStatusPoll();
+        if (
+          (autoRun.waitingForGeneration || autoRun.currentRequestId) &&
+          (data.generationStatus === "generating" ||
+            data.generationStatus === "limit" ||
+            data.generationStatus === "submitted")
+        ) {
+          if (autoRun.waitingForGeneration) {
+            scheduleAutoRunStatusPoll();
+          } else {
+            scheduleAutoRunPendingRequestWatchdog(AUTO_RUN_PENDING_REQUEST_RETRY_MS);
+          }
         }
       }
     }
@@ -1419,7 +1586,7 @@
       const text = rawText.replace(/\r\n/g, "\n").trim();
       if (!text) return [];
 
-      const blockRegex = /(?:^|\n)(РџСЂРѕРјРїС‚\s*#?\s*(\d+)\s*:)/gi;
+      const blockRegex = /(?:^|\n)((?:prompt|промпт)\s*#?\s*(\d+)\s*:)/giu;
       const matches = [...text.matchAll(blockRegex)];
 
       if (!matches.length) {
@@ -1429,7 +1596,7 @@
 
         return parts.map((block, idx) => ({
           id: uid(),
-          label: `РџСЂРѕРјРїС‚ #${idx + 1}`,
+          label: formatPromptLabel(idx + 1),
           text: block,
           status: "waiting"
         }));
@@ -1453,7 +1620,7 @@
 
         result.push({
           id: uid(),
-          label: `РџСЂРѕРјРїС‚ #${number}`,
+          label: formatPromptLabel(number),
           text: content,
           status: "waiting"
         });
